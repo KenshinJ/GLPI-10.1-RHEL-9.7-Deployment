@@ -1,0 +1,81 @@
+# compose.yml — GLPI container stack (Podman Compose)
+# Place this file at /opt/glpi/compose.yml
+# Reference: examples/compose.yml
+
+services:
+
+  # ─── MariaDB database ──────────────────────────────────────────────────────
+  glpi-db:
+    image: docker.io/library/mariadb:10.11
+    container_name: glpi-db
+    restart: unless-stopped
+    env_file: /opt/glpi/glpi.env
+    volumes:
+      - glpi-db-data:/var/lib/mysql
+    networks:
+      - glpi-net
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # ─── GLPI application ──────────────────────────────────────────────────────
+  glpi-app:
+    image: docker.io/diouxx/glpi:${GLPI_VERSION:-10.0.16}
+    container_name: glpi-app
+    restart: unless-stopped
+    env_file: /opt/glpi/glpi.env
+    depends_on:
+      glpi-db:
+        condition: service_healthy
+    volumes:
+      - glpi-app-data:/var/www/html/glpi/files
+      - glpi-app-plugins:/var/www/html/glpi/plugins
+      - glpi-app-logs:/var/www/html/glpi/files/_log
+    networks:
+      - glpi-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost/glpi"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  # ─── Apache httpd reverse proxy / TLS termination ─────────────────────────
+  glpi-httpd:
+    image: docker.io/library/httpd:2.4
+    container_name: glpi-httpd
+    restart: unless-stopped
+    depends_on:
+      glpi-app:
+        condition: service_started
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /opt/glpi/httpd-conf/glpi.conf:/usr/local/apache2/conf/extra/glpi.conf:ro
+      - /opt/glpi/httpd-conf/ssl.conf:/usr/local/apache2/conf/extra/ssl.conf:ro
+      - ${TLS_CERT}:/etc/ssl/glpi/glpi.crt:ro
+      - ${TLS_KEY}:/etc/ssl/glpi/glpi.key:ro
+    networks:
+      - glpi-net
+    healthcheck:
+      test: ["CMD", "curl", "-fk", "https://localhost/glpi"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+# ─── Named volumes ─────────────────────────────────────────────────────────
+volumes:
+  glpi-db-data:
+  glpi-app-data:
+  glpi-app-plugins:
+  glpi-app-logs:
+
+# ─── Network ───────────────────────────────────────────────────────────────
+networks:
+  glpi-net:
+    driver: bridge
