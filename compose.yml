@@ -1,0 +1,114 @@
+# =============================================================================
+# GLPI Stack — podman-compose file
+# Location: /home/frqadmin/glpi-deployment/compose.yml
+#
+# Services:
+#   glpi-db    — MariaDB 10.11
+#   glpi-app   — glpi/glpi (Apache + PHP bundled)
+#   glpi-httpd — Apache httpd TLS reverse proxy (0.0.0.0:80/443)
+#
+# Managed by glpi.sh — re-run the script after any config change.
+# Manual usage (as frqadmin, from /home/frqadmin/glpi-deployment/):
+#   podman-compose up -d
+#   podman-compose down
+#   podman-compose logs -f glpi-app
+#   podman-compose restart glpi-app
+# =============================================================================
+
+name: glpi
+
+networks:
+  glpi-net:
+    driver: bridge
+
+volumes:
+  glpi-mariadb:
+    labels:
+      com.glpi.managed: "true"
+      com.glpi.project: "glpi"
+  glpi-config:
+    labels:
+      com.glpi.managed: "true"
+      com.glpi.project: "glpi"
+  glpi-files:
+    labels:
+      com.glpi.managed: "true"
+      com.glpi.project: "glpi"
+  glpi-log:
+    labels:
+      com.glpi.managed: "true"
+      com.glpi.project: "glpi"
+
+services:
+
+  # ── MariaDB ────────────────────────────────────────────────────────────────
+  glpi-db:
+    image: docker.io/library/mariadb:10.11
+    container_name: glpi-db
+    restart: always
+    networks:
+      - glpi-net
+    env_file:
+      - secrets/db.env
+    volumes:
+      - glpi-mariadb:/var/lib/mysql:z
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # ── GLPI App (Apache + PHP bundled) ───────────────────────────────────────
+  glpi-app:
+    image: docker.io/glpi/glpi:latest
+    container_name: glpi-app
+    restart: always
+    networks:
+      - glpi-net
+    depends_on:
+      glpi-db:
+        condition: service_healthy
+    env_file:
+      - secrets/app.env
+    extra_hosts:
+      - "mail.ops.io:192.168.10.17"
+      - "zabbix.ops.io:192.168.10.3"
+      - "idm.ops.io:192.168.10.15"
+    volumes:
+      - glpi-config:/var/glpi/config:z
+      - glpi-files:/var/lib/glpi:z
+      - glpi-log:/var/log/glpi:z
+    expose:
+      - "80"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:80/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 180s
+
+  # ── Apache TLS Reverse Proxy ───────────────────────────────────────────────
+  glpi-httpd:
+    image: docker.io/library/httpd:2.4
+    container_name: glpi-httpd
+    restart: always
+    networks:
+      - glpi-net
+    depends_on:
+      glpi-app:
+        condition: service_healthy
+    ports:
+      - "0.0.0.0:${HTTPD_HTTP_PORT}:80"
+      - "0.0.0.0:${HTTPD_HTTPS_PORT}:443"
+    volumes:
+      - ./httpd-conf/glpi.conf:/usr/local/apache2/conf/extra/glpi.conf:ro,z
+      - ./httpd-conf/httpd.conf:/usr/local/apache2/conf/httpd.conf:ro,z
+      - ./tls/glpi.ops.io.crt:/usr/local/apache2/conf/tls/server.crt:ro,z
+      - ./tls/glpi.ops.io.key:/usr/local/apache2/conf/tls/server.key:ro,z
+    healthcheck:
+      test: ["CMD", "curl", "-skf", "https://127.0.0.1:443/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
